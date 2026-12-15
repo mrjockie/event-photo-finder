@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Find my event photos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#eef1f3,#101214);--panel:light-dark(#ffffff,#1b1f23);--steel:light-dark(#d5dbe0,#2a2f35);
+--ink:light-dark(#111417,#eef1f3);--mute:light-dark(#5a636c,#9aa4ad);--line:light-dark(#d5dbe0,#2f353c);
+--acc:#e8251a;--acc-ink:#fff;--ok:light-dark(#0f7b3f,#4cd38a);--band:#16191c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;line-height:1.05;margin:0}
+button,input,textarea{font:inherit}
+button{cursor:pointer;border:0;border-radius:10px;min-height:44px;padding:0 18px;font-weight:600;background:var(--steel);color:var(--ink)}
+button.pri{background:var(--acc);color:var(--acc-ink)}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,textarea:focus-visible,label.file:focus-within{outline:3px solid var(--acc);outline-offset:2px}
+textarea,input[type=text],input[type=password]{width:100%;font-size:16px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+textarea{resize:vertical;min-height:64px}
+header{background:var(--band);color:#fff}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+header .wrap{padding-block:28px 24px;display:flex;flex-wrap:wrap;gap:12px 32px;align-items:end;justify-content:space-between}
+header h1{font-size:clamp(32px,6vw,52px)}
+header p{margin:8px 0 0;color:#c4ccd3;max-width:60ch}
+.priv{display:flex;gap:10px;align-items:center;font-size:14px;color:#c4ccd3;max-width:34ch}
+.priv svg{flex:none}
+main.wrap{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:24px;padding-block:24px 120px;align-items:start}
+@media(max-width:860px){main.wrap{grid-template-columns:minmax(0,1fr)}}
+.side{display:grid;gap:16px;position:sticky;top:16px}
+@media(max-width:860px){.side{position:static}}
+.card{background:var(--panel);border-radius:14px;padding:18px}
+.card h2{font-size:20px;margin-bottom:10px;display:flex;gap:10px;align-items:center}
+.n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--ink);color:var(--panel);font-size:14px;flex:none}
+.hint{font-size:14px;color:var(--mute);margin:8px 0 0}
+.err{color:var(--acc);font-size:14px;margin:8px 0 0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+label.file{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;border-radius:10px;background:var(--steel);font-weight:600;cursor:pointer}
+label.file input{position:absolute;opacity:0;width:1px;height:1px}
+.refs{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.ref{position:relative;width:72px;height:72px}
+.ref img{width:72px;height:72px;border-radius:50%;object-fit:cover;border:3px solid var(--acc)}
+.ref button{position:absolute;top:-6px;right:-6px;min-height:0;width:26px;height:26px;padding:0;border-radius:50%;background:var(--ink);color:var(--panel);font-size:15px;line-height:1}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:14px;text-align:center}
+.drop.over{border-color:var(--acc)}
+#go{width:100%;min-height:52px;font-size:17px}
+.bar{height:8px;background:var(--steel);border-radius:8px;overflow:hidden;margin:10px 0 6px}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.stat{font-size:14px;color:var(--mute)}
+.big{font-family:"Inter Tight",sans-serif;font-size:44px;font-weight:700;line-height:1}
+details{font-size:15px}
+details summary{cursor:pointer;font-weight:600;min-height:32px}
+details .row{margin-top:10px}
+.results{min-height:300px}
+.rhead{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end;justify-content:space-between;margin-bottom:14px}
+.rhead h2{font-size:clamp(26px,4vw,36px)}
+.slider{display:grid;gap:2px;font-size:14px;color:var(--mute);width:min(100%,280px)}
+.slider input{accent-color:var(--acc);width:100%;min-height:32px}
+.slider div{display:flex;justify-content:space-between}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+@media(max-width:480px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.ph{position:relative;background:var(--panel);border-radius:12px;overflow:hidden}
+.ph .im{display:block;width:100%;aspect-ratio:1;padding:0;min-height:0;border-radius:0;background:var(--steel)}
+.ph .im img{width:100%;height:100%;object-fit:cover;display:block}
+.ph.sel{outline:4px solid var(--acc);outline-offset:-4px}
+.ph .chk{position:absolute;top:8px;left:8px;width:34px;height:34px;min-height:0;padding:0;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;border:2px solid #fff;font-size:18px}
+.ph.sel .chk{background:var(--acc);border-color:var(--acc)}
+.ph .meta{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px 6px 10px;font-size:13px}
+.ph .meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mute)}
+.ph .dl{min-height:36px;padding:0 10px;font-size:13px;flex:none}
+.tag{position:absolute;top:10px;right:8px;background:var(--panel);color:var(--ink);font-size:12px;font-weight:600;padding:2px 8px;border-radius:20px}
+.tag.hi{background:var(--ok);color:#fff}
+.empty{background:var(--panel);border-radius:14px;padding:40px 24px;text-align:center;color:var(--mute)}
+.empty svg{margin-bottom:12px}
+.dock{position:fixed;left:0;right:0;bottom:0;background:var(--band);color:#fff;transform:translateY(110%);transition:transform .2s;z-index:5;padding-bottom:env(safe-area-inset-bottom)}
+.dock.on{transform:none}
+.dock .wrap{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;padding-block:12px}
+.dock b{font-size:18px}
+.dock button:not(.pri){background:#2f353c;color:#fff}
+.lb{position:fixed;inset:0;background:rgba(10,12,14,.92);display:none;z-index:10;color:#fff;padding:16px;flex-direction:column;gap:12px}
+.lb.on{display:flex}
+.lb .stage{flex:1;display:grid;place-items:center;min-height:0}
+.lb .fr{position:relative;display:inline-block;max-width:100%;max-height:100%}
+.lb .fr img{display:block;max-width:100%;max-height:calc(100vh - 140px);object-fit:contain}
+.lb .box{position:absolute;border:3px solid var(--acc);border-radius:6px;box-shadow:0 0 0 2000px rgba(0,0,0,.18)}
+.lb .bar2{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.lb .bar2 button:not(.pri){background:#2f353c;color:#fff}
+.toast{position:fixed;left:50%;top:16px;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:10px;font-size:15px;z-index:20;display:none;max-width:calc(100% - 32px)}
+.toast.on{display:block}
+[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script src="config.js"></script>
+</head>
+<body>
+<header><div class="wrap">
+  <div>
+    <h1>Find my event photos</h1>
+    <p id="evname">Upload a selfie. We look through every folder of the event photos and show only the ones you are in.</p>
+  </div>
+  <div class="priv"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>Your selfie never leaves this device. Face matching runs inside your browser.</div>
+</div></header>
+
+<main class="wrap">
+  <section class="side">
+    <div class="card" id="keycard" hidden>
+      <h2>Setup</h2>
+      <input type="password" id="apikey" placeholder="Google API key" autocomplete="off">
+      <p class="hint">No API key in config.js yet. Paste one here to try the tool (it is kept in this browser only). See README.md.</p>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">1</span>Event photo folder</h2>
+      <div id="folderset" hidden><p style="margin:0"><b id="foldername">Event folder</b></p><button id="changefolder" style="margin-top:8px">Use another link</button></div>
+      <div id="folderin">
+        <textarea id="links" placeholder="Paste the Google Drive folder link. One link per line if there are several."></textarea>
+        <p class="hint">The folder must be shared as "Anyone with the link". Sub-folders are searched too.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">2</span>Your face</h2>
+      <div class="drop" id="drop">
+        <div class="row" style="justify-content:center">
+          <label class="file">Take a selfie<input type="file" accept="image/*" capture="user" id="cam"></label>
+          <label class="file">Choose photos<input type="file" accept="image/*" multiple id="pick"></label>
+        </div>
+        <p class="hint" style="margin-top:10px">Clear, front-facing, good light. Add 2–3 photos (e.g. with and without glasses) for better results.</p>
+      </div>
+      <div class="refs" id="refs"></div>
+      <p class="err" id="referr" hidden></p>
+    </div>
+
+    <div class="card">
+      <button class="pri" id="go" disabled>Find my photos</button>
+      <p class="stat" id="model" style="margin:10px 0 0">Preparing face recognition…</p>
+      <div id="prog" hidden>
+        <div class="bar"><i id="pbar"></i></div>
+        <p class="stat" id="pstat" style="margin:0"></p>
+        <button id="stop" style="margin-top:10px">Stop</button>
+      </div>
+      <p class="err" id="goerr" hidden></p>
+    </div>
+
+    <details class="card">
+      <summary>For organizers</summary>
+      <p class="hint">Scan the folder once, then put the index file in the event folder. Everyone after you gets results in seconds instead of minutes.</p>
+      <div class="row"><button id="mkindex" disabled>Download index file</button><button id="sharelink">Copy link for attendees</button></div>
+      <label class="row" style="margin-top:12px;font-size:14px"><input type="checkbox" id="thorough"> Thorough scan (finds smaller faces, slower)</label>
+      <label class="row" style="font-size:14px"><input type="checkbox" id="nocache"> Ignore saved scan results</label>
+    </details>
+  </section>
+
+  <section class="results">
+    <div class="rhead" id="rhead" hidden>
+      <div><h2 id="rtitle">0 photos of you</h2><p class="stat" id="rsub" style="margin:4px 0 0"></p></div>
+      <label class="slider">Match strictness
+        <input type="range" id="thr" min="0.40" max="0.62" step="0.01" value="0.50">
+        <div><span>More photos</span><span>Fewer mistakes</span></div>
+      </label>
+    </div>
+    <div class="row" id="selrow" hidden style="margin-bottom:12px"><button id="selall">Select all</button><button id="selnone">Clear selection</button></div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="empty">
+      <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/><path d="M8 5l1.5-2h5L16 5"/></svg>
+      <p style="margin:0">Your photos will appear here, best matches first.</p>
+    </div>
+  </section>
+</main>
+
+<div class="dock" id="dock"><div class="wrap">
+  <b id="selcount">0 selected</b>
+  <div class="row">
+    <button id="share" hidden>Save to phone</button>
+    <button id="one">Download one by one</button>
+    <button class="pri" id="zip">Download ZIP</button>
+  </div>
+</div></div>
+
+<div class="lb" id="lb" role="dialog" aria-modal="true" aria-label="Photo preview">
+  <div class="bar2"><span id="lbname"></span><button id="lbx" aria-label="Close">Close</button></div>
+  <div class="stage"><div class="fr"><img id="lbimg" alt=""><div class="box" id="lbbox"></div></div></div>
+  <div class="bar2"><div class="row"><button id="lbprev">Previous</button><button id="lbnext">Next</button></div><button class="pri" id="lbdl">Download original</button></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="vendor/face-api.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
