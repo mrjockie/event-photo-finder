@@ -3,7 +3,7 @@
 window.APP_CONFIG = {
   // Google Cloud API key with the Google Drive API turned on.
   // Restrict it to your website address in Google Cloud Console (HTTP referrer restriction).
-  GOOGLE_API_KEY: "",
+  GOOGLE_API_KEY: "AIzaSyC2gaJ6JDtTsX7HwSOLCYlhki95M_sPZgs",
 
   // Optional: a default event folder, so attendees only need to upload a selfie.
   // You can also share a link like  https://your-site/?folder=FOLDER_ID
