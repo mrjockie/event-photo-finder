@@ -53,7 +53,7 @@ async function api(path, params = {}, raw = false) {
     if (r.ok) return raw ? r : r.json();
     if ((r.status === 429 || r.status >= 500) && a < 4) { await sleep(1000 * 2 ** a); continue; }
     let msg = r.statusText, reason = '';
-    try { const j = await r.json(); msg = j.error.message; reason = j.error.errors?.[0]?.reason || ''; } catch {}
+    try { const j = await r.json(); msg = j.error.message; reason = (j.error.details || []).map(d => d.reason).filter(Boolean)[0] || j.error.errors?.[0]?.reason || ''; } catch {}
     const e = new Error(msg); e.status = r.status; e.reason = reason; throw e;
   }
 }
@@ -61,7 +61,10 @@ function driveError(e) {
   if (e.status === 404) return 'Folder not found. Check the link, and that it is shared as "Anyone with the link".';
   if (e.status === 400 && /key/i.test(e.message)) return 'The Google API key is not valid. See README.md.';
   if (e.status === 403 && /downloadQuota/i.test(e.reason + e.message)) return 'Google limits how often one file can be downloaded per day. Try again later, or open it in Google Drive.';
-  if (e.status === 403) return 'Google refused the request: ' + e.message;
+  if (e.reason === 'API_KEY_HTTP_REFERRER_BLOCKED') return 'The API key does not allow this website. In Google Cloud, add ' + location.origin + '/* under Website restrictions.';
+  if (e.reason === 'API_KEY_SERVICE_BLOCKED') return 'The API key is not allowed to use Google Drive. In Google Cloud, add Google Drive API under API restrictions.';
+  if (e.reason === 'SERVICE_DISABLED') return 'Google Drive API is not turned on in the API key\'s project. Enable it in Google Cloud, then wait 5 minutes.';
+  if (e.status === 403) return 'Google refused the request: ' + e.message + (e.reason ? ' [' + e.reason + ']' : '');
   return e.message || 'Something went wrong.';
 }
 
