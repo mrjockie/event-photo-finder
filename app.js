@@ -139,8 +139,8 @@ async function initModel() {
     ]);
     opts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4, maxResults: 100 });
     cv = document.createElement('canvas'); cx = cv.getContext('2d', { willReadFrequently: true });
-    // warm up so the first real photo is not slow
-    cv.width = cv.height = 64; await faceapi.detectAllFaces(cv, opts);
+    // No warm-up here: preparing the graphics card freezes the page for several seconds,
+    // so it happens on first use (the selfie), after a "please wait" message is shown.
     S.ready = true;
     $('#model').textContent = 'Face recognition ready' + (tf.getBackend() === 'cpu' ? ' (slow mode: this browser has no graphics acceleration).' : '.');
   } catch (e) {
@@ -174,6 +174,9 @@ function smallPreview(src, side = 420) {
 async function addSelfies(files) {
   showErr($('#referr'));
   if (!S.ready) { showErr($('#referr'), 'Face recognition is still loading. Try again in a moment.'); return; }
+  const msg = $('#model'), before = msg.textContent;
+  msg.textContent = S.warm ? 'Reading your face…' : 'Reading your face… The first time takes a few seconds and the page may pause.';
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 50)));   // let the message appear before the heavy work
   for (const file of files) {
     if (S.refs.length >= 5) { showErr($('#referr'), 'Up to 5 photos of yourself is enough.'); break; }
     let bmp;
@@ -189,6 +192,7 @@ async function addSelfies(files) {
     S.refs.push({ d: f.d, img: c.toDataURL('image/jpeg', 0.85) });
     if (faces.length > 1) toast('Several faces found. We used the biggest one. Remove it if that is not you.');
   }
+  S.warm = true; msg.textContent = before;
   renderRefs(); updateGo();
   if (S.scanned) renderResults();
 }
