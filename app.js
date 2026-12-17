@@ -2,9 +2,11 @@
 // ---------- settings ----------
 const C = Object.assign({ GOOGLE_API_KEY: '', DEFAULT_FOLDER_LINK: '', INDEX_FILE_NAME: 'photo-finder-index.json', THUMB_SIZE: 1280 }, window.APP_CONFIG || {});
 const API = C.API_BASE || 'https://www.googleapis.com/drive/v3';
-const PREVIEW_UNDER = 0.65;   // keep a small preview for any photo this close (loosest slider end + margin)
 const MIN_FACE_PX = 20;       // faces smaller than this are too blurry to compare
-const Q = 250;                // descriptor quantization scale (int8)
+const PRE_DIST = 0.8;         // quick pre-filter (face-api): a face farther than this from every selfie cannot be you
+const PREVIEW_SCORE = 0.2;    // keep a small preview for any photo at least this similar (below the loosest slider end)
+const QD = 250, QS = 300;     // int8 packing scales: face-api descriptor, SFace embedding
+const ENGINE = 'sface1';      // bump when the face model changes, so old saved scans are not reused
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,7 +16,8 @@ const ls = { get(k) { try { return localStorage.getItem(k) } catch { return null
 
 const S = {
   ready: false, refs: [], roots: [], resourceKeys: {}, photos: [], faces: new Map(),
-  scanned: false, running: false, stop: false, thr: 0.5, sel: new Set(), matches: [],
+  scanned: false, running: false, stop: false, thr: 0.36, sel: new Set(), matches: [],
+  neg: [], hidden: new Set(), confirmed: new Map(), engine: 'small',
   thumbOk: 0, thumbFail: 0, thumbMode: 'thumb', lbIndex: -1, folderKey: '', newlyScanned: 0,
 };
 
@@ -23,7 +26,7 @@ let toastT;
 function toast(msg, ms = 3500) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
 function showErr(el, msg) { el.textContent = msg || ''; el.hidden = !msg; }
 function apiKey() { return C.GOOGLE_API_KEY || $('#apikey').value.trim(); }
-function updateGo() { $('#go').disabled = !S.ready || S.running || !S.refs.length; }
+function updateGo() { $('#go').disabled = !S.ready || S.running || !S.refs.length; $('#mkindex').disabled = !S.ready || S.running; }
 
 // ---------- links ----------
 function parseLinks(text) {
@@ -102,11 +105,13 @@ async function listAll(rootIds, onProgress) {
 }
 
 // ---------- descriptor packing (int8 + base64, ~170 chars per face) ----------
-function pack(d) { const q = new Int8Array(128); for (let i = 0; i < 128; i++) q[i] = Math.max(-127, Math.min(127, Math.round(d[i] * Q))); let s = ''; for (const b of new Uint8Array(q.buffer)) s += String.fromCharCode(b); return btoa(s); }
-function unpack(s) { const b = atob(s), q = new Int8Array(128), d = new Float32Array(128); for (let i = 0; i < 128; i++) q[i] = (b.charCodeAt(i) << 24) >> 24; for (let i = 0; i < 128; i++) d[i] = q[i] / Q; return d; }
+function pack(d, Q) { const q = new Int8Array(128); for (let i = 0; i < 128; i++) q[i] = Math.max(-127, Math.min(127, Math.round(d[i] * Q))); let s = ''; for (const b of new Uint8Array(q.buffer)) s += String.fromCharCode(b); return btoa(s); }
+function unpack(s, Q) { const b = atob(s), d = new Float32Array(128); for (let i = 0; i < 128; i++) d[i] = ((b.charCodeAt(i) << 24) >> 24) / Q; return d; }
 const r4 = n => Math.round(n * 1e4) / 1e4;
-function toStored(faces) { return faces.map(f => [r4(f.b[0]), r4(f.b[1]), r4(f.b[2]), r4(f.b[3]), pack(f.d)]); }
-function fromStored(arr) { return arr.map(a => ({ b: a.slice(0, 4), d: unpack(a[4]) })); }
+// stored face: [x, y, w, h, face-api descriptor, SFace embedding or ""]
+function toStored(faces) { return faces.map(f => [r4(f.b[0]), r4(f.b[1]), r4(f.b[2]), r4(f.b[3]), pack(f.d, QD), f.s ? pack(f.s, QS) : '']); }
+function fromStored(arr) { return arr.map(a => ({ b: a.slice(0, 4), d: unpack(a[4], QD), s: a[5] ? unpack(a[5], QS) : null })); }
+const isFull = arr => arr.every(a => a[5]);
 
 // ---------- local cache (IndexedDB) ----------
 let dbP;
@@ -117,7 +122,7 @@ function db() {
   });
   return dbP;
 }
-function cacheKey(p) { return p.id + ':' + (p.md5Checksum || p.modifiedTime || '') + ':' + S.thumbSize; }
+function cacheKey(p) { return ENGINE + ':' + p.id + ':' + (p.md5Checksum || p.modifiedTime || '') + ':' + S.thumbSize; }
 async function cacheGet(keys) {
   const d = await db(); if (!d) return {};
   return new Promise(res => {
@@ -140,7 +145,8 @@ async function initModel() {
       faceapi.nets.faceLandmark68Net.loadFromUri('models'),
       faceapi.nets.faceRecognitionNet.loadFromUri('models'),
     ]);
-    opts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.4, maxResults: 100 });
+    opts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 100 });
+    await loadSface('small');
     cv = document.createElement('canvas'); cx = cv.getContext('2d', { willReadFrequently: true });
     // No warm-up here: preparing the graphics card freezes the page for several seconds,
     // so it happens on first use (the selfie), after a "please wait" message is shown.
@@ -153,18 +159,65 @@ async function initModel() {
   updateGo();
 }
 
+// ---------- SFace (OpenCV Zoo, Apache-2.0): the face recognizer that decides matches ----------
+// "small" = 8-bit model (10 MB, used for selfies and with an organizer index); "fast" = full model (39 MB, 5x faster, for big scans)
+const sess = {};
+function loadSface(kind) {
+  if (!sess[kind]) sess[kind] = (async () => {
+    ort.env.wasm.wasmPaths = new URL('vendor/ort/', location.href).href;
+    ort.env.wasm.numThreads = 1;
+    return ort.InferenceSession.create(`models/sface_${kind}.onnx`, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+  })();
+  sess[kind].catch(() => { delete sess[kind]; });
+  return sess[kind];
+}
+// align the face to the standard 112x112 pose using 5 points (eyes, nose tip, mouth corners)
+const TPL = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+function fivePts(lm) {
+  const p = lm.positions, avg = (a, b) => { let x = 0, y = 0; for (let i = a; i <= b; i++) { x += p[i].x; y += p[i].y; } return [x / (b - a + 1), y / (b - a + 1)]; };
+  return [avg(36, 41), avg(42, 47), [p[30].x, p[30].y], [p[48].x, p[48].y], [p[54].x, p[54].y]];
+}
+function simTf(src, dst) {   // least-squares similarity transform (rotation + scale + shift)
+  const n = src.length; let mx = 0, my = 0, ux = 0, uy = 0;
+  for (let i = 0; i < n; i++) { mx += src[i][0]; my += src[i][1]; ux += dst[i][0]; uy += dst[i][1]; }
+  mx /= n; my /= n; ux /= n; uy /= n;
+  let sxx = 0, sa = 0, sb = 0;
+  for (let i = 0; i < n; i++) { const x = src[i][0] - mx, y = src[i][1] - my, u = dst[i][0] - ux, v = dst[i][1] - uy; sxx += x * x + y * y; sa += x * u + y * v; sb += x * v - y * u; }
+  const a = sa / sxx, b = sb / sxx;
+  return [a, b, ux - (a * mx - b * my), uy - (b * mx + a * my)];
+}
+let ac, ax;
+async function embed(src, lm, kind) {
+  if (!ac) { ac = document.createElement('canvas'); ac.width = ac.height = 112; ax = ac.getContext('2d', { willReadFrequently: true }); }
+  const [a, b, tx, ty] = simTf(fivePts(lm), TPL);
+  ax.setTransform(1, 0, 0, 1, 0, 0); ax.fillStyle = '#000'; ax.fillRect(0, 0, 112, 112);
+  ax.setTransform(a, b, -b, a, tx, ty); ax.imageSmoothingQuality = 'high'; ax.drawImage(src, 0, 0);
+  ax.setTransform(1, 0, 0, 1, 0, 0);
+  const px = ax.getImageData(0, 0, 112, 112).data, N = 112 * 112, t = new Float32Array(3 * N);
+  for (let i = 0; i < N; i++) { t[i] = px[i * 4]; t[N + i] = px[i * 4 + 1]; t[2 * N + i] = px[i * 4 + 2]; }
+  const se = await loadSface(kind);
+  const out = await se.run({ [se.inputNames[0]]: new ort.Tensor('float32', t, [1, 3, 112, 112]) });
+  const v = out[se.outputNames[0]].data; let n2 = 0; for (const x of v) n2 += x * x; n2 = Math.sqrt(n2) || 1;
+  return Float32Array.from(v, x => x / n2);
+}
+
 // one detection at a time (the GPU is shared); downloads run in parallel
 let lock = Promise.resolve();
-function detectSerial(src, maxSide) { const p = lock.then(() => detect(src, maxSide)); lock = p.catch(() => {}); return p; }
-async function detect(src, maxSide) {
+function detectSerial(src, maxSide, mode, kind) { const p = lock.then(() => detect(src, maxSide, mode, kind)); lock = p.catch(() => {}); return p; }
+// mode "all": SFace for every face (selfies, organizer index). "filter": SFace only for faces that pass the quick pre-filter.
+async function detect(src, maxSide, mode, kind) {
   const w = src.width, h = src.height, k = Math.min(1, maxSide / Math.max(w, h));
   cv.width = Math.round(w * k); cv.height = Math.round(h * k);
   cx.drawImage(src, 0, 0, cv.width, cv.height);
   const res = await faceapi.detectAllFaces(cv, opts).withFaceLandmarks().withFaceDescriptors();
-  return res.filter(r => r.detection.box.width >= MIN_FACE_PX).map(r => {
-    const b = r.detection.box;
-    return { b: [b.x / cv.width, b.y / cv.height, b.width / cv.width, b.height / cv.height], d: r.descriptor };
-  });
+  const out = [];
+  for (const r of res) {
+    const b = r.detection.box; if (b.width < MIN_FACE_PX) continue;
+    const f = { b: [b.x / cv.width, b.y / cv.height, b.width / cv.width, b.height / cv.height], d: r.descriptor, s: null };
+    if (mode === 'all' || (mode === 'filter' && minDist(f.d) < PRE_DIST)) f.s = await embed(cv, r.landmarks, kind || S.engine);
+    out.push(f);
+  }
+  return out;
 }
 function smallPreview(src, side = 420) {
   const k = Math.min(1, side / Math.max(src.width, src.height));
@@ -184,7 +237,7 @@ async function addSelfies(files) {
     if (S.refs.length >= 5) { showErr($('#referr'), 'Up to 5 photos of yourself is enough.'); break; }
     let bmp;
     try { bmp = await createImageBitmap(file); } catch { showErr($('#referr'), `Could not open "${file.name}". Use a JPEG or PNG photo.`); continue; }
-    const faces = await detectSerial(bmp, 1024);
+    const faces = await detectSerial(bmp, 1024, 'all', 'small');
     if (!faces.length) { showErr($('#referr'), 'No face found in that photo. Use a clear, front-facing photo with good light.'); continue; }
     const f = faces.reduce((a, b) => (b.b[2] * b.b[3] > a.b[2] * a.b[3] ? b : a));   // the biggest face is you
     const [x, y, w, h] = f.b, pad = 0.35;
@@ -192,33 +245,69 @@ async function addSelfies(files) {
     const sw = Math.min(bmp.width - sx, w * (1 + 2 * pad) * bmp.width), sh = Math.min(bmp.height - sy, h * (1 + 2 * pad) * bmp.height);
     const c = document.createElement('canvas'); c.width = c.height = 144;
     c.getContext('2d').drawImage(bmp, sx, sy, sw, sh, 0, 0, 144, 144);
-    S.refs.push({ d: f.d, img: c.toDataURL('image/jpeg', 0.85) });
+    S.refs.push({ d: f.d, s: f.s, img: c.toDataURL('image/jpeg', 0.85) });
     if (faces.length > 1) toast('Several faces found. We used the biggest one. Remove it if that is not you.');
   }
   S.warm = true; msg.textContent = before;
   renderRefs(); updateGo();
   if (S.scanned) renderResults();
 }
+function cropStyle(url, b) {   // show just the face from an event photo, with CSS (no image copying needed)
+  const [x, y, w, h] = b, pad = 0.25, X = Math.max(0, x - w * pad), Y = Math.max(0, y - h * pad), W = Math.min(1 - X, w * (1 + 2 * pad)), H = Math.min(1 - Y, h * (1 + 2 * pad));
+  return `background-image:url('${esc(url)}');background-size:${100 / W}% ${100 / H}%;background-position:${W < 1 ? X / (1 - W) * 100 : 0}% ${H < 1 ? Y / (1 - H) * 100 : 0}%`;
+}
 function renderRefs() {
-  $('#refs').innerHTML = S.refs.map((r, i) => `<div class="ref"><img src="${r.img}" alt="Your face ${i + 1}"><button data-i="${i}" aria-label="Remove">×</button></div>`).join('');
+  $('#refs').innerHTML = S.refs.map((r, i) => r.img
+    ? `<div class="ref"><img src="${r.img}" alt="Your face ${i + 1}"><button data-i="${i}" aria-label="Remove">×</button></div>`
+    : `<div class="ref"><div class="face" style="${r.crop}" role="img" aria-label="Confirmed from an event photo"></div><button data-i="${i}" aria-label="Remove">×</button></div>`).join('');
+  const k = S.refs.filter(r => !r.img).length;
+  $('#refhint').hidden = !k; $('#refhint').textContent = k > 1 ? `${k} confirmed event photos are helping the search.` : '1 confirmed event photo is helping the search.';
 }
 
 // ---------- matching ----------
 function dist(a, b) { let s = 0; for (let i = 0; i < 128; i++) { const t = a[i] - b[i]; s += t * t; } return Math.sqrt(s); }
+function dot(a, b) { let s = 0; for (let i = 0; i < 128; i++) s += a[i] * b[i]; return s; }
+function minDist(d) { let m = Infinity; for (const r of S.refs) m = Math.min(m, dist(r.d, d)); return m; }
+// similarity of one face to you: SFace cosine (0 = unrelated, 1 = identical). Higher is more likely you.
+function faceScore(f) {
+  let sc = -1;
+  if (f.s) for (const r of S.refs) if (r.s) sc = Math.max(sc, dot(r.s, f.s));
+  if (sc < 0) {   // no SFace fingerprint for this face (it failed the pre-filter for earlier selfies): rough estimate from face-api
+    const m = minDist(f.d); if (m >= PRE_DIST) return -1;
+    sc = 0.36 + (0.5 - m) * 1.2;
+  }
+  if (f.s) for (const n of S.neg) if (dot(n, f.s) > sc) return -1;   // looks more like someone you said "Not me" to
+  return sc;
+}
 function best(faces) {
-  let bd = Infinity, bi = -1;
-  faces.forEach((f, i) => { for (const r of S.refs) { const d = dist(r.d, f.d); if (d < bd) { bd = d; bi = i; } } });
-  return { d: bd, i: bi };
+  let bs = -1, bi = -1;
+  faces.forEach((f, i) => { const s = faceScore(f); if (s > bs) { bs = s; bi = i; } });
+  return { s: bs, i: bi };
 }
 function computeMatches() {
   const out = [];
   if (!S.refs.length) return out;
   for (const p of S.photos) {
+    if (S.hidden.has(p.id)) continue;
     const f = S.faces.get(p.id); if (!f || !f.length) continue;
-    const m = best(f);
-    if (m.d <= S.thr) out.push({ p, d: m.d, box: f[m.i].b });
+    const m = best(f), me = S.confirmed.get(p.id);
+    if (me !== undefined) out.push({ p, s: 2, i: me, box: f[me].b, me: true });
+    else if (m.s >= S.thr) out.push({ p, s: m.s, i: m.i, box: f[m.i].b });
   }
-  return out.sort((a, b) => a.d - b.d);
+  return out.sort((a, b) => b.s - a.s);
+}
+// feedback: "This is me" adds that face as an extra reference; "Not me" hides the photo and pushes away similar faces
+function confirmMe(m) {
+  const f = S.faces.get(m.p.id)[m.i];
+  S.confirmed.set(m.p.id, m.i);
+  if (S.refs.length < 20) S.refs.push({ d: f.d, s: f.s, crop: cropStyle(m.p.preview || thumbUrl(m.p, 400), f.b) });
+  renderRefs(); renderResults();
+  toast('Thanks. Search updated using this photo.');
+}
+function notMe(m) {
+  const f = S.faces.get(m.p.id)[m.i];
+  S.hidden.add(m.p.id); if (f.s) S.neg.push(f.s);
+  renderResults();
 }
 
 // ---------- scanning ----------
@@ -242,20 +331,21 @@ async function loadIndexFiles(files) {
     try {
       const r = await api('/files/' + f.id, { alt: 'media', supportsAllDrives: true }, true);
       const j = await r.json();
+      if ((j.version || 1) < 2) { console.warn('old index format skipped'); continue; }
       for (const [id, arr] of Object.entries(j.photos || {})) if (!S.faces.has(id)) { S.faces.set(id, fromStored(arr)); n++; }
     } catch (e) { console.warn('index file skipped', e); }
   }
   return n;
 }
 
-async function run() {
+async function run(full = false) {
   showErr($('#goerr'));
   if (!apiKey()) { showErr($('#goerr'), 'A Google API key is needed. See the Setup box and README.md.'); $('#keycard').hidden = false; return; }
   if (!C.GOOGLE_API_KEY) ls.set('pf-key', apiKey());
   const ids = S.folderIds || parseLinks($('#links').value);
   if (!ids.length) { showErr($('#goerr'), 'Paste the Google Drive folder link first.'); return; }
-  const fk = ids.join(',') + '|' + ($('#thorough').checked ? 't' : 'n');
-  if (S.scanned && fk === S.folderKey) { renderResults(); return; }   // already scanned: matching is instant
+  const fk = ids.join(',') + '|' + ($('#thorough').checked ? 't' : 'n') + (full ? '|full' : '');
+  if (S.scanned && (fk === S.folderKey || (!full && fk + '|full' === S.folderKey))) { renderResults(); if (full) downloadIndex(); return; }   // already scanned: matching is instant
 
   S.running = true; S.stop = false; $('#stop').hidden = false; updateGo();
   S.folderIds = ids; S.folderKey = fk; S.roots = []; S.photos = []; S.faces = new Map(); S.scanned = false; S.newlyScanned = 0; S.sel.clear();
@@ -275,10 +365,16 @@ async function run() {
     const todo0 = photos.filter(p => !S.faces.has(p.id));
     if (!$('#nocache').checked && todo0.length) {
       const got = await cacheGet(todo0.map(cacheKey));
-      for (const p of todo0) { const v = got[cacheKey(p)]; if (v) S.faces.set(p.id, fromStored(v)); }
+      for (const p of todo0) { const v = got[cacheKey(p)]; if (v && (!full || isFull(v))) S.faces.set(p.id, fromStored(v)); }
     }
+    if (full) for (const p of photos) { const f = S.faces.get(p.id); if (f && f.some(x => !x.s)) S.faces.delete(p.id); }
     const todo = photos.filter(p => !S.faces.has(p.id));
     const total = photos.length, known = total - todo.length;
+    S.engine = 'small';
+    if (todo.length > 20) {   // big scan: use the full-size model, about 5x faster (downloaded once, then cached by the browser)
+      pstat.textContent = 'Downloading the fast face model (39 MB, only the first time)…';
+      try { await loadSface('fast'); S.engine = 'fast'; } catch (e) { console.warn('fast model unavailable, using the small one', e); }
+    }
     let done = 0, failed = 0;
     const t0 = performance.now();
     const tick = () => {
@@ -296,10 +392,10 @@ async function run() {
         const p = todo[next++];
         try {
           const bmp = await loadPhoto(p);
-          const faces = await detectSerial(bmp, S.thumbSize);
+          const faces = await detectSerial(bmp, S.thumbSize, full ? 'all' : 'filter');
           S.faces.set(p.id, faces); S.newlyScanned++;
           cachePut(cacheKey(p), toStored(faces));
-          if (S.refs.length && faces.length && best(faces).d <= PREVIEW_UNDER) p.preview = await smallPreview(bmp);
+          if (S.refs.length && faces.length && best(faces).s >= PREVIEW_SCORE) p.preview = await smallPreview(bmp);
           bmp.close?.();
         } catch (e) { failed++; console.warn('skip', p.name, e); if (e.status === 403 && /key|referer|referrer/i.test(e.message)) throw e; }
         done++; tick();
@@ -309,13 +405,12 @@ async function run() {
     await Promise.all(Array.from({ length: 4 }, worker));
     pstat.textContent = S.stop ? `Stopped. Checked ${known + done} of ${total} photos.` : `Done. Checked all ${total} photos` + (failed ? ` (${failed} could not be read)` : '') + '.';
     pbar.style.width = S.stop ? pbar.style.width : '100%';
-    if (!S.stop) S.scanned = true;
+    if (!S.stop) { S.scanned = true; if (full) downloadIndex(); }
   } catch (e) {
     console.error(e);
     showErr($('#goerr'), e.status ? driveError(e) : e.message);
   }
   S.running = false; $('#stop').hidden = true; updateGo();
-  $('#mkindex').disabled = !S.faces.size;
   $('#go').textContent = 'Search again';
   renderResults();
 }
@@ -331,13 +426,17 @@ function renderResults() {
   const n = S.matches.length;
   $('#rtitle').textContent = S.refs.length ? `${n} photo${n === 1 ? '' : 's'} of you` : 'Add a photo of yourself';
   $('#rsub').textContent = S.photos.length ? `Searched ${S.faces.size} of ${S.photos.length} photos${S.roots.length ? ' in ' + S.roots.join(', ') : ''}` : '';
-  $('#selrow').hidden = !n;
+  $('#selrow').hidden = !n && !S.hidden.size;
+  $('#fbhint').hidden = !n;
+  $('#undo').hidden = !S.hidden.size; $('#undo').textContent = `Undo "Not me" (${S.hidden.size})`;
   $('#grid').innerHTML = S.matches.map((m, i) => {
-    const p = m.p, src = p.preview || thumbUrl(p, 400), strong = m.d < S.thr - 0.06;
+    const p = m.p, src = p.preview || thumbUrl(p, 400), strong = m.s >= S.thr + 0.1;
+    const tag = m.me ? '<span class="tag hi">You ✓</span>' : `<span class="tag${strong ? ' hi' : ''}">${strong ? 'Strong match' : 'Possible'}</span>`;
+    const fb = m.me ? '' : `<div class="fb"><button data-act="me" aria-label="This is me">✓ Me</button><button data-act="no" aria-label="Not me">✗ Not me</button></div>`;
     return `<div class="ph${S.sel.has(p.id) ? ' sel' : ''}" data-i="${i}">
       <button class="im" data-act="open" aria-label="Preview ${esc(p.name)}"><img loading="lazy" src="${esc(src)}" alt="" referrerpolicy="no-referrer"></button>
       <button class="chk" data-act="sel" aria-label="Select ${esc(p.name)}" aria-pressed="${S.sel.has(p.id)}">${S.sel.has(p.id) ? '✓' : ''}</button>
-      <span class="tag${strong ? ' hi' : ''}">${strong ? 'Strong match' : 'Possible'}</span>
+      ${tag}${fb}
       <div class="meta"><span title="${esc(p.folder + ' / ' + p.name)}">${esc(p.name)}</span><button class="dl" data-act="dl">Download</button></div>
     </div>`;
   }).join('');
@@ -443,6 +542,7 @@ function openLb(i) {
   img.onload = () => { const [x, y, w, h] = m.box; Object.assign(box.style, { left: x * 100 + '%', top: y * 100 + '%', width: w * 100 + '%', height: h * 100 + '%' }); box.hidden = false; };
   img.onerror = () => { if (m.p.preview && img.src !== m.p.preview) img.src = m.p.preview; };
   img.src = thumbUrl(m.p, 1600) || m.p.preview;
+  $('#lbme').hidden = $('#lbno').hidden = !!m.me;
   img.referrerPolicy = 'no-referrer';
   $('#lb').classList.add('on'); $('#lbx').focus();
 }
@@ -451,8 +551,8 @@ function closeLb() { $('#lb').classList.remove('on'); S.lbIndex = -1; }
 // ---------- organizer tools ----------
 function downloadIndex() {
   const photos = {};
-  for (const p of S.photos) { const f = S.faces.get(p.id); if (f) photos[p.id] = toStored(f); }
-  const j = { app: 'event-photo-finder', version: 1, created: new Date().toString(), folder: S.roots.join(' · '), thumbSize: S.thumbSize, photos };
+  for (const p of S.photos) { const f = S.faces.get(p.id); if (f && f.every(x => x.s)) photos[p.id] = toStored(f); }
+  const j = { app: 'event-photo-finder', version: 2, engine: ENGINE, created: new Date().toString(), folder: S.roots.join(' · '), thumbSize: S.thumbSize, photos };
   saveBlob(new Blob([JSON.stringify(j)], { type: 'application/json' }), C.INDEX_FILE_NAME);
   toast(`Saved ${C.INDEX_FILE_NAME}. Upload it into the main event folder in Google Drive.`, 7000);
 }
@@ -471,7 +571,12 @@ const drop = $('#drop');
 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
 drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addSelfies([...e.dataTransfer.files].filter(f => f.type.startsWith('image/'))); });
-$('#refs').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (!b) return; S.refs.splice(+b.dataset.i, 1); renderRefs(); updateGo(); if (S.scanned || S.running) renderResults(); });
+$('#refs').addEventListener('click', e => {
+  const b = e.target.closest('button[data-i]'); if (!b) return;
+  const r = S.refs.splice(+b.dataset.i, 1)[0];
+  if (r && !r.img) for (const [id, i] of S.confirmed) if (S.faces.get(id)?.[i]?.d === r.d) S.confirmed.delete(id);
+  renderRefs(); updateGo(); if (S.scanned || S.running) renderResults();
+});
 $('#go').addEventListener('click', run);
 $('#stop').addEventListener('click', () => { S.stop = true; $('#pstat').textContent = 'Stopping…'; });
 $('#changefolder').addEventListener('click', () => { if (S.running) return; $('#folderset').hidden = true; $('#folderin').hidden = false; S.folderIds = null; S.roots = []; S.scanned = false; $('#go').textContent = 'Find my photos'; $('#links').focus(); });
@@ -482,6 +587,8 @@ $('#grid').addEventListener('click', e => {
   const i = +b.closest('.ph').dataset.i, m = S.matches[i]; if (!m) return;
   if (b.dataset.act === 'open') openLb(i);
   else if (b.dataset.act === 'dl') downloadOne(m.p);
+  else if (b.dataset.act === 'me') confirmMe(m);
+  else if (b.dataset.act === 'no') notMe(m);
   else { S.sel.has(m.p.id) ? S.sel.delete(m.p.id) : S.sel.add(m.p.id); renderResults(); }
 });
 $('#selall').addEventListener('click', () => { S.matches.forEach(m => S.sel.add(m.p.id)); renderResults(); });
@@ -493,11 +600,14 @@ $('#lbx').addEventListener('click', closeLb);
 $('#lbprev').addEventListener('click', () => openLb((S.lbIndex - 1 + S.matches.length) % S.matches.length));
 $('#lbnext').addEventListener('click', () => openLb((S.lbIndex + 1) % S.matches.length));
 $('#lbdl').addEventListener('click', () => { const m = S.matches[S.lbIndex]; if (m) downloadOne(m.p); });
+$('#lbme').addEventListener('click', () => { const m = S.matches[S.lbIndex]; if (!m) return; const id = m.p.id; confirmMe(m); openLb(Math.max(0, S.matches.findIndex(x => x.p.id === id))); });
+$('#lbno').addEventListener('click', () => { const i = S.lbIndex, m = S.matches[i]; if (!m) return; notMe(m); if (S.matches.length) openLb(Math.min(i, S.matches.length - 1)); else closeLb(); });
+$('#undo').addEventListener('click', () => { S.hidden.clear(); S.neg = []; renderResults(); });
 document.addEventListener('keydown', e => {
   if (S.lbIndex < 0) return;
   if (e.key === 'Escape') closeLb(); else if (e.key === 'ArrowLeft') $('#lbprev').click(); else if (e.key === 'ArrowRight') $('#lbnext').click();
 });
-$('#mkindex').addEventListener('click', downloadIndex);
+$('#mkindex').addEventListener('click', () => { if (!S.running) run(true); });
 $('#sharelink').addEventListener('click', copyShareLink);
 
 // ---------- start ----------

@@ -18,11 +18,35 @@ The page has no server and no database. It reads the Drive folder directly with 
 |---|---|---|
 | List | Reads all photos in the folder and its sub-folders (Google Drive API + an API key) | Browser → Google |
 | Scan | Downloads a 1280-px preview of each photo, finds every face, turns each face into 128 numbers (a "face fingerprint") | Browser only |
-| Match | Compares the selfie's fingerprint with every face. A smaller distance means the same person is more likely | Browser only |
+| Match | Compares the selfie's fingerprint with every face (similarity 0–1; higher means more likely the same person) | Browser only |
+| Learn | "✓ Me" adds that event photo as an extra reference; "✗ Not me" hides it and pushes away similar faces | Browser only |
 | Download | Gets the **original** full-size file from Drive (one by one, as a ZIP, or with the phone's share sheet) | Browser → Google |
 
-Face model: `face-api` (SSD MobileNet detector + ResNet-34 face recognition, 99.4% on the LFW benchmark).
-It is bundled in `models/` and `vendor/`, so the page does not depend on any other CDN.
+Face models, all bundled in `models/` and `vendor/` (no other CDN needed):
+
+| Job | Model | License |
+|---|---|---|
+| Find faces + 68 face points | face-api (SSD MobileNet v1, landmark-68) | MIT |
+| Quick pre-filter | face-api recognition net | MIT |
+| **Decide the match** | **SFace** from OpenCV Zoo (2021dec), run with ONNX Runtime Web | **Apache-2.0** (fine for company use) |
+
+SFace is used in two versions with the same accuracy (their fingerprints agree 99.5%):
+- `sface_small.onnx` (10 MB, 8-bit): for selfies, and when the organizer's index exists. Phones download little.
+- `sface_fast.onnx` (39 MB): only for scans of more than 20 new photos. About 5× faster, downloaded once, then cached.
+
+The SFace file is byte-identical to OpenCV's official release (SHA-256 `0ba9fbfa01b5270c…`).
+The two files here are that model with unused graph inputs removed, and an 8-bit copy made with ONNX Runtime's `quantize_dynamic`.
+
+**Measured accuracy** (61 photos of 13 people from the deepface test set; "found" = share of true pairs found when only 1 in 1,000 wrong pairs is allowed):
+
+| Face size | Old engine (face-api) | New engine (SFace) |
+|---|---|---|
+| Normal portrait | 100% | 100% |
+| ~60 px (middle of a group photo) | 96.2% | 100% |
+| ~40 px (back of a group photo) | 93.2% | 100% |
+
+This test set is small and mostly Western faces, so accuracy on real event photos will be lower than these numbers.
+The best ways to improve results at an event are the "✓ Me" / "✗ Not me" buttons and 2–3 selfies.
 
 **Speed:** about 0.3–1 second per photo on a normal laptop or phone.
 A 2,000-photo event can take 10–30 minutes on a phone for the **first** search.
@@ -62,10 +86,12 @@ It must be served over **https** (opening `index.html` as a file will not work).
 Without an index, **every** attendee's browser scans every photo.
 With an index, the scan happens once:
 
-1. After the photographers finish uploading, open the page and run one search (any selfie works).
+1. After the photographers finish uploading, open the page with the event folder.
    Tick **Thorough scan** for big group photos.
-2. **For organizers → Download index file** saves `photo-finder-index.json`.
+2. **For organizers → Build index file**. No selfie is needed. It scans every face, then saves `photo-finder-index.json`.
 3. Upload that file into the **main** event folder in Drive.
+
+Index files made before the SFace update (version 1) are ignored. Build a new one.
 
 After that, attendees get results in seconds. Photos added later are scanned automatically, and only those.
 Re-upload a fresh index when many new photos have been added.
@@ -88,10 +114,11 @@ Re-upload a fresh index when many new photos have been added.
 
 ## Limits and tips
 
-- **Accuracy:** very good for clear, front-facing faces. It is weaker for faces smaller than about 40 px in a big
+- **Accuracy:** very good for clear, front-facing faces. It is weaker for faces smaller than about 30 px in a big
   group shot, strong side profiles, sunglasses, masks and heavy makeup. Use the **strictness slider**:
   "Strong match" results are almost always right. "Possible" results should be checked by eye.
-  Adding 2–3 selfies (different angles, with and without glasses) helps more than anything else.
+  Tap **✓ Me** on 2–3 correct photos: the event photos (same outfit, same light) then work as extra selfies.
+  Tap **✗ Not me** on look-alikes, so similar faces are pushed away.
 - **Google download limits:** Google limits how often one public file can be downloaded per day.
   If a very popular photo fails, try again later or open it in Drive.
 - **HEIC / RAW photos:** these are found through Drive's preview images, and the originals download fine.

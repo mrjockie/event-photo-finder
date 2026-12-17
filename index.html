@@ -74,6 +74,10 @@ details .row{margin-top:10px}
 .ph .dl{min-height:36px;padding:0 10px;font-size:13px;flex:none}
 .tag{position:absolute;top:10px;right:8px;background:var(--panel);color:var(--ink);font-size:12px;font-weight:600;padding:2px 8px;border-radius:20px}
 .tag.hi{background:var(--ok);color:#fff}
+.fb{position:absolute;left:8px;right:8px;bottom:52px;display:flex;gap:6px;justify-content:flex-end}
+.fb button{min-height:34px;padding:0 10px;font-size:13px;background:rgba(0,0,0,.6);color:#fff}
+.fb button:hover{background:rgba(0,0,0,.8)}
+.ref .face{width:72px;height:72px;border-radius:50%;border:3px solid var(--ok);background-color:var(--steel);background-repeat:no-repeat}
 .empty{background:var(--panel);border-radius:14px;padding:40px 24px;text-align:center;color:var(--mute)}
 .empty svg{margin-bottom:12px}
 .dock{position:fixed;left:0;right:0;bottom:0;background:var(--band);color:#fff;transform:translateY(110%);transition:transform .2s;z-index:5;padding-bottom:env(safe-area-inset-bottom)}
@@ -132,6 +136,7 @@ details .row{margin-top:10px}
         <p class="hint" style="margin-top:10px">Clear, front-facing, good light. Add 2–3 photos (e.g. with and without glasses) for better results.</p>
       </div>
       <div class="refs" id="refs"></div>
+      <p class="hint" id="refhint" hidden></p>
       <p class="err" id="referr" hidden></p>
     </div>
 
@@ -148,8 +153,8 @@ details .row{margin-top:10px}
 
     <details class="card">
       <summary>For organizers</summary>
-      <p class="hint">Scan the folder once, then put the index file in the event folder. Everyone after you gets results in seconds instead of minutes.</p>
-      <div class="row"><button id="mkindex" disabled>Download index file</button><button id="sharelink">Copy link for attendees</button></div>
+      <p class="hint">Scan the folder once (no selfie needed), then upload the index file into the main event folder. Everyone after you gets results in seconds instead of minutes.</p>
+      <div class="row"><button id="mkindex" disabled>Build index file</button><button id="sharelink">Copy link for attendees</button></div>
       <label class="row" style="margin-top:12px;font-size:14px"><input type="checkbox" id="thorough"> Thorough scan (finds smaller faces, slower)</label>
       <label class="row" style="font-size:14px"><input type="checkbox" id="nocache"> Ignore saved scan results</label>
     </details>
@@ -159,11 +164,12 @@ details .row{margin-top:10px}
     <div class="rhead" id="rhead" hidden>
       <div><h2 id="rtitle">0 photos of you</h2><p class="stat" id="rsub" style="margin:4px 0 0"></p></div>
       <label class="slider">Match strictness
-        <input type="range" id="thr" min="0.40" max="0.62" step="0.01" value="0.50">
+        <input type="range" id="thr" min="0.25" max="0.50" step="0.01" value="0.36">
         <div><span>More photos</span><span>Fewer mistakes</span></div>
       </label>
     </div>
-    <div class="row" id="selrow" hidden style="margin-bottom:12px"><button id="selall">Select all</button><button id="selnone">Clear selection</button></div>
+    <div class="row" id="selrow" hidden style="margin-bottom:12px"><button id="selall">Select all</button><button id="selnone">Clear selection</button><button id="undo" hidden>Undo "Not me"</button></div>
+    <p class="hint" id="fbhint" hidden style="margin:-4px 0 12px">Tip: tap <b>✓ Me</b> on a few correct photos and <b>✗ Not me</b> on wrong ones. The search learns from both.</p>
     <div class="grid" id="grid"></div>
     <div class="empty" id="empty">
       <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/><path d="M8 5l1.5-2h5L16 5"/></svg>
@@ -184,11 +190,12 @@ details .row{margin-top:10px}
 <div class="lb" id="lb" role="dialog" aria-modal="true" aria-label="Photo preview">
   <div class="bar2"><span id="lbname"></span><button id="lbx" aria-label="Close">Close</button></div>
   <div class="stage"><div class="fr"><img id="lbimg" alt=""><div class="box" id="lbbox"></div></div></div>
-  <div class="bar2"><div class="row"><button id="lbprev">Previous</button><button id="lbnext">Next</button></div><button class="pri" id="lbdl">Download original</button></div>
+  <div class="bar2"><div class="row"><button id="lbprev">Previous</button><button id="lbnext">Next</button></div><div class="row"><button id="lbme">✓ This is me</button><button id="lbno">✗ Not me</button><button class="pri" id="lbdl">Download original</button></div></div>
 </div>
 <div class="toast" id="toast"></div>
 
 <script src="vendor/face-api.js"></script>
+<script src="vendor/ort/ort.wasm.min.js"></script>
 <script src="vendor/jszip.min.js"></script>
 <script src="app.js"></script>
 </body>
