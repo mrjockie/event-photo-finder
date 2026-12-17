@@ -171,6 +171,11 @@ details .row{margin-top:10px}
     <div class="row" id="selrow" hidden style="margin-bottom:12px"><button id="selall">Select all</button><button id="selnone">Clear selection</button><button id="undo" hidden>Undo "Not me"</button></div>
     <p class="hint" id="fbhint" hidden style="margin:-4px 0 12px">Tip: tap <b>✓ Me</b> on a few correct photos and <b>✗ Not me</b> on wrong ones. The search learns from both.</p>
     <div class="grid" id="grid"></div>
+    <section id="nearsec" hidden style="margin-top:28px">
+      <h3 id="neartitle" style="margin:0 0 4px"></h3>
+      <p class="hint" style="margin:0 0 12px">Same photographer, within 20 seconds of a photo of you. Your face may be hidden (mid-swing, turned away), so the search cannot be sure. Tap <b>✓ Me</b> to add a photo to your results.</p>
+      <div class="grid" id="neargrid"></div>
+    </section>
     <div class="empty" id="empty">
       <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3.5"/><path d="M8 5l1.5-2h5L16 5"/></svg>
       <p style="margin:0">Your photos will appear here, best matches first.</p>

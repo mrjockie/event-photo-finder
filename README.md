@@ -20,6 +20,7 @@ The page has no server and no database. It reads the Drive folder directly with 
 | Scan | Downloads a 1280-px preview of each photo, finds every face, turns each face into 128 numbers (a "face fingerprint") | Browser only |
 | Learn | Photos where a face is *very* similar to your selfie (≥ 0.65) become extra references automatically: same day, same outfit, same light | Browser only |
 | Match | Compares every face with all references (similarity 0–1). The cut-off adjusts itself: 0.52 with only a selfie, up to 0.60 once 10+ photos were learned | Browser only |
+| Same moment | Photos by the same photographer within 20 s of a photo of you are shown in a separate "taken right before or after yours" section. Your face may be hidden (mid-swing, turned away), so you decide with ✓ Me / ✗ Not me. Uses the photo's capture time from Drive, so no extra download | Browser only |
 | Feedback | "✓ Me" adds a photo as a reference; "✗ Not me" hides it and pushes away similar faces | Browser only |
 | Download | Gets the **original** full-size file from Drive (one by one, as a ZIP, or with the phone's share sheet) | Browser → Google |
 
@@ -51,7 +52,18 @@ The cut-off 0.36 came from OpenCV's tests on Western celebrity photos and was fa
 Auto-learning fixes the trade-off: the person's own event photos (other clothes, other light) find the photos the selfie alone misses.
 It only learns from faces scoring ≥ 0.65, well above the highest score of another person (0.53), so it does not drift to look-alikes.
 
-Outfit matching was considered and rejected: many attendees wore the same event polo.
+Faces hidden by the swing, a cap or a turned head cannot be found by any face model.
+Photographers shoot bursts, though, so these photos sit seconds away from a photo where the face *is* visible.
+On the same event, the "same moment" section (same photographer folder and camera, ±20 s) found **all 9 such photos of the person
+among 20 shown**, 8 of them in the first 10 places, without using any face. A wider window only adds checking work:
+±30 s shows 35 and ±60 s shows 54, for the same 9. (These numbers include the bursts around the 2 wrong matches;
+"✗ Not me" on a wrong match also removes its burst.)
+Photos where a clear face (≥ 60 px) scores low against you are moved to the end of that section, not hidden:
+hiding them would have lost 1 of the 9 (the person was in the background behind someone else's clear face).
+
+Outfit matching was considered and rejected as a match rule: many attendees wore the same event polo, and one photo
+showed another man with the *identical* outfit (same cap, polo and arm sleeves), in a different golf cart. Outfit is
+only safe as a human check, which is what the "same moment" section gives.
 These settings come from one event. If another event gives many wrong results, use the slider, "✗ Not me", and tell the developer.
 
 Faces too small, turned away or hidden are not found at all (554 of the 3,048 test photos had no detectable face).
