@@ -3,10 +3,15 @@
 const C = Object.assign({ GOOGLE_API_KEY: '', DEFAULT_FOLDER_LINK: '', INDEX_FILE_NAME: 'photo-finder-index.json', THUMB_SIZE: 1280 }, window.APP_CONFIG || {});
 const API = C.API_BASE || 'https://www.googleapis.com/drive/v3';
 const MIN_FACE_PX = 20;       // faces smaller than this are too blurry to compare
-const PRE_DIST = 0.8;         // quick pre-filter (face-api): a face farther than this from every selfie cannot be you
-const PREVIEW_SCORE = 0.2;    // keep a small preview for any photo at least this similar (below the loosest slider end)
+const PREVIEW_SCORE = 0.3;    // keep a small preview for any photo at least this similar to a selfie
+// Matching settings, tuned on a real 3,048-photo golf event (see README, "How the matching was tuned"):
+const AUTO_MIN = 0.65;        // a face this similar to your selfie is safe to learn from (other people stayed below 0.54)
+const AUTO_MAX = 30;          // learn from at most this many photos
+const CUT_BASE = 0.52;        // cut-off with only selfies as references
+const CUT_LEARNED = 0.60;     // cut-off once 10+ photos were learned (more references give everyone more chances to score high)
+const STEP = 0.02;            // one slider step
 const QD = 250, QS = 300;     // int8 packing scales: face-api descriptor, SFace embedding
-const ENGINE = 'sface1';      // bump when the face model changes, so old saved scans are not reused
+const ENGINE = 'sface2';      // bump when the face model changes, so old saved scans are not reused
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -16,7 +21,7 @@ const ls = { get(k) { try { return localStorage.getItem(k) } catch { return null
 
 const S = {
   ready: false, refs: [], roots: [], resourceKeys: {}, photos: [], faces: new Map(),
-  scanned: false, running: false, stop: false, thr: 0.36, sel: new Set(), matches: [],
+  scanned: false, running: false, stop: false, adj: 0, auto: [], sel: new Set(), matches: [],
   neg: [], hidden: new Set(), confirmed: new Map(), engine: 'small',
   thumbOk: 0, thumbFail: 0, thumbMode: 'thumb', lbIndex: -1, folderKey: '', newlyScanned: 0,
 };
@@ -109,8 +114,8 @@ function pack(d, Q) { const q = new Int8Array(128); for (let i = 0; i < 128; i++
 function unpack(s, Q) { const b = atob(s), d = new Float32Array(128); for (let i = 0; i < 128; i++) d[i] = ((b.charCodeAt(i) << 24) >> 24) / Q; return d; }
 const r4 = n => Math.round(n * 1e4) / 1e4;
 // stored face: [x, y, w, h, face-api descriptor, SFace embedding or ""]
-function toStored(faces) { return faces.map(f => [r4(f.b[0]), r4(f.b[1]), r4(f.b[2]), r4(f.b[3]), pack(f.d, QD), f.s ? pack(f.s, QS) : '']); }
-function fromStored(arr) { return arr.map(a => ({ b: a.slice(0, 4), d: unpack(a[4], QD), s: a[5] ? unpack(a[5], QS) : null })); }
+function toStored(faces) { return faces.map(f => [r4(f.b[0]), r4(f.b[1]), r4(f.b[2]), r4(f.b[3]), f.d ? pack(f.d, QD) : '', f.s ? pack(f.s, QS) : '']); }
+function fromStored(arr) { return arr.map(a => ({ b: a.slice(0, 4), d: a[4] ? unpack(a[4], QD) : null, s: a[5] ? unpack(a[5], QS) : null })); }
 const isFull = arr => arr.every(a => a[5]);
 
 // ---------- local cache (IndexedDB) ----------
@@ -143,7 +148,6 @@ async function initModel() {
     await Promise.all([
       faceapi.nets.ssdMobilenetv1.loadFromUri('models'),
       faceapi.nets.faceLandmark68Net.loadFromUri('models'),
-      faceapi.nets.faceRecognitionNet.loadFromUri('models'),
     ]);
     opts = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.35, maxResults: 100 });
     await loadSface('small');
@@ -209,12 +213,12 @@ async function detect(src, maxSide, mode, kind) {
   const w = src.width, h = src.height, k = Math.min(1, maxSide / Math.max(w, h));
   cv.width = Math.round(w * k); cv.height = Math.round(h * k);
   cx.drawImage(src, 0, 0, cv.width, cv.height);
-  const res = await faceapi.detectAllFaces(cv, opts).withFaceLandmarks().withFaceDescriptors();
+  const res = await faceapi.detectAllFaces(cv, opts).withFaceLandmarks();
   const out = [];
   for (const r of res) {
     const b = r.detection.box; if (b.width < MIN_FACE_PX) continue;
-    const f = { b: [b.x / cv.width, b.y / cv.height, b.width / cv.width, b.height / cv.height], d: r.descriptor, s: null };
-    if (mode === 'all' || (mode === 'filter' && minDist(f.d) < PRE_DIST)) f.s = await embed(cv, r.landmarks, kind || S.engine);
+    const f = { b: [b.x / cv.width, b.y / cv.height, b.width / cv.width, b.height / cv.height], d: null, s: null };
+    f.s = await embed(cv, r.landmarks, kind || S.engine);   // every face gets a fingerprint (needed for auto-learning)
     out.push(f);
   }
   return out;
@@ -265,42 +269,56 @@ function renderRefs() {
 }
 
 // ---------- matching ----------
-function dist(a, b) { let s = 0; for (let i = 0; i < 128; i++) { const t = a[i] - b[i]; s += t * t; } return Math.sqrt(s); }
 function dot(a, b) { let s = 0; for (let i = 0; i < 128; i++) s += a[i] * b[i]; return s; }
-function minDist(d) { let m = Infinity; for (const r of S.refs) m = Math.min(m, dist(r.d, d)); return m; }
-// similarity of one face to you: SFace cosine (0 = unrelated, 1 = identical). Higher is more likely you.
-function faceScore(f) {
-  let sc = -1;
-  if (f.s) for (const r of S.refs) if (r.s) sc = Math.max(sc, dot(r.s, f.s));
-  if (sc < 0) {   // no SFace fingerprint for this face (it failed the pre-filter for earlier selfies): rough estimate from face-api
-    const m = minDist(f.d); if (m >= PRE_DIST) return -1;
-    sc = 0.36 + (0.5 - m) * 1.2;
+const refVecs = () => S.refs.filter(r => r.s).map(r => r.s);
+function maxSim(v, refs) { let m = -1; for (const r of refs) { const d = dot(r, v); if (d > m) m = d; } return m; }
+function rejected(v, sc) { for (const n of S.neg) if (dot(n, v) > sc) return true; return false; }   // looks more like a "Not me" face
+// Step 1: learn from your most certain photos. The best face of each photo that is very similar to your
+// selfie(s) or confirmed photos becomes an extra reference: same day, same outfit, same light.
+function learn() {
+  const base = refVecs(), c = [];
+  if (base.length) for (const p of S.photos) {
+    if (S.hidden.has(p.id) || S.confirmed.has(p.id)) continue;
+    const fs = S.faces.get(p.id); if (!fs) continue;
+    let bs = -1, bv = null;
+    for (const f of fs) if (f.s) { const v = maxSim(f.s, base); if (v > bs) { bs = v; bv = f.s; } }
+    if (bs >= AUTO_MIN && !rejected(bv, bs)) c.push([bs, bv]);
   }
-  if (f.s) for (const n of S.neg) if (dot(n, f.s) > sc) return -1;   // looks more like someone you said "Not me" to
-  return sc;
+  S.auto = c.sort((a, b) => b[0] - a[0]).slice(0, AUTO_MAX).map(x => x[1]);
 }
-function best(faces) {
+function cutoff() { return CUT_BASE + (CUT_LEARNED - CUT_BASE) * Math.min(1, S.auto.length / 10) + S.adj * STEP; }
+// Step 2: similarity of a face to you = best match against selfies, confirmed photos and learned photos (0..1)
+function faceScore(f, refs) {
+  if (!f.s) return -1;
+  const sc = maxSim(f.s, refs);
+  return rejected(f.s, sc) ? -1 : sc;
+}
+function best(faces, refs = refVecs()) {
   let bs = -1, bi = -1;
-  faces.forEach((f, i) => { const s = faceScore(f); if (s > bs) { bs = s; bi = i; } });
+  faces.forEach((f, i) => { const s = faceScore(f, refs); if (s > bs) { bs = s; bi = i; } });
   return { s: bs, i: bi };
 }
 function computeMatches() {
   const out = [];
   if (!S.refs.length) return out;
+  learn();
+  const refs = refVecs().concat(S.auto), cut = cutoff();
   for (const p of S.photos) {
     if (S.hidden.has(p.id)) continue;
     const f = S.faces.get(p.id); if (!f || !f.length) continue;
-    const m = best(f), me = S.confirmed.get(p.id);
-    if (me !== undefined) out.push({ p, s: 2, i: me, box: f[me].b, me: true });
-    else if (m.s >= S.thr) out.push({ p, s: m.s, i: m.i, box: f[m.i].b });
+    const me = S.confirmed.get(p.id);
+    if (me !== undefined) { out.push({ p, s: 2, i: me, box: f[me].b, me: true }); continue; }
+    const m = best(f, refs);
+    if (m.s >= cut) out.push({ p, s: m.s, i: m.i, box: f[m.i].b });
   }
+  S.cut = cut;
   return out.sort((a, b) => b.s - a.s);
 }
 // feedback: "This is me" adds that face as an extra reference; "Not me" hides the photo and pushes away similar faces
 function confirmMe(m) {
   const f = S.faces.get(m.p.id)[m.i];
   S.confirmed.set(m.p.id, m.i);
-  if (S.refs.length < 20) S.refs.push({ d: f.d, s: f.s, crop: cropStyle(m.p.preview || thumbUrl(m.p, 400), f.b) });
+  if (S.refs.length < 20) S.refs.push({ s: f.s, crop: cropStyle(m.p.preview || thumbUrl(m.p, 400), f.b) });
   renderRefs(); renderResults();
   toast('Thanks. Search updated using this photo.');
 }
@@ -392,7 +410,7 @@ async function run(full = false) {
         const p = todo[next++];
         try {
           const bmp = await loadPhoto(p);
-          const faces = await detectSerial(bmp, S.thumbSize, full ? 'all' : 'filter');
+          const faces = await detectSerial(bmp, S.thumbSize, 'all');
           S.faces.set(p.id, faces); S.newlyScanned++;
           cachePut(cacheKey(p), toStored(faces));
           if (S.refs.length && faces.length && best(faces).s >= PREVIEW_SCORE) p.preview = await smallPreview(bmp);
@@ -425,12 +443,13 @@ function renderResults() {
   S.matches = computeMatches();
   const n = S.matches.length;
   $('#rtitle').textContent = S.refs.length ? `${n} photo${n === 1 ? '' : 's'} of you` : 'Add a photo of yourself';
-  $('#rsub').textContent = S.photos.length ? `Searched ${S.faces.size} of ${S.photos.length} photos${S.roots.length ? ' in ' + S.roots.join(', ') : ''}` : '';
+  $('#rsub').textContent = S.photos.length ? `Searched ${S.faces.size} of ${S.photos.length} photos${S.roots.length ? ' in ' + S.roots.join(', ') : ''}` +
+    (S.auto.length ? ` · learned your look from ${S.auto.length} photo${S.auto.length > 1 ? 's' : ''}` : '') : '';
   $('#selrow').hidden = !n && !S.hidden.size;
   $('#fbhint').hidden = !n;
   $('#undo').hidden = !S.hidden.size; $('#undo').textContent = `Undo "Not me" (${S.hidden.size})`;
   $('#grid').innerHTML = S.matches.map((m, i) => {
-    const p = m.p, src = p.preview || thumbUrl(p, 400), strong = m.s >= S.thr + 0.1;
+    const p = m.p, src = p.preview || thumbUrl(p, 400), strong = m.s >= S.cut + 0.08;
     const tag = m.me ? '<span class="tag hi">You ✓</span>' : `<span class="tag${strong ? ' hi' : ''}">${strong ? 'Strong match' : 'Possible'}</span>`;
     const fb = m.me ? '' : `<div class="fb"><button data-act="me" aria-label="This is me">✓ Me</button><button data-act="no" aria-label="Not me">✗ Not me</button></div>`;
     return `<div class="ph${S.sel.has(p.id) ? ' sel' : ''}" data-i="${i}">
@@ -574,14 +593,14 @@ drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('
 $('#refs').addEventListener('click', e => {
   const b = e.target.closest('button[data-i]'); if (!b) return;
   const r = S.refs.splice(+b.dataset.i, 1)[0];
-  if (r && !r.img) for (const [id, i] of S.confirmed) if (S.faces.get(id)?.[i]?.d === r.d) S.confirmed.delete(id);
+  if (r && !r.img) for (const [id, i] of S.confirmed) if (S.faces.get(id)?.[i]?.s === r.s) S.confirmed.delete(id);
   renderRefs(); updateGo(); if (S.scanned || S.running) renderResults();
 });
 $('#go').addEventListener('click', run);
 $('#stop').addEventListener('click', () => { S.stop = true; $('#pstat').textContent = 'Stopping…'; });
 $('#changefolder').addEventListener('click', () => { if (S.running) return; $('#folderset').hidden = true; $('#folderin').hidden = false; S.folderIds = null; S.roots = []; S.scanned = false; $('#go').textContent = 'Find my photos'; $('#links').focus(); });
 let thrT;
-$('#thr').addEventListener('input', e => { S.thr = +e.target.value; clearTimeout(thrT); thrT = setTimeout(renderResults, 80); });
+$('#thr').addEventListener('input', e => { S.adj = +e.target.value; clearTimeout(thrT); thrT = setTimeout(renderResults, 80); });
 $('#grid').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const i = +b.closest('.ph').dataset.i, m = S.matches[i]; if (!m) return;

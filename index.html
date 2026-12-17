@@ -164,8 +164,8 @@ details .row{margin-top:10px}
     <div class="rhead" id="rhead" hidden>
       <div><h2 id="rtitle">0 photos of you</h2><p class="stat" id="rsub" style="margin:4px 0 0"></p></div>
       <label class="slider">Match strictness
-        <input type="range" id="thr" min="0.25" max="0.50" step="0.01" value="0.36">
-        <div><span>More photos</span><span>Fewer mistakes</span></div>
+        <input type="range" id="thr" min="-6" max="6" step="1" value="0" aria-describedby="thrhint">
+        <div><span>More photos</span><span id="thrhint">Middle = recommended</span><span>Fewer mistakes</span></div>
       </label>
     </div>
     <div class="row" id="selrow" hidden style="margin-bottom:12px"><button id="selall">Select all</button><button id="selnone">Clear selection</button><button id="undo" hidden>Undo "Not me"</button></div>

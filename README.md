@@ -18,8 +18,9 @@ The page has no server and no database. It reads the Drive folder directly with 
 |---|---|---|
 | List | Reads all photos in the folder and its sub-folders (Google Drive API + an API key) | Browser → Google |
 | Scan | Downloads a 1280-px preview of each photo, finds every face, turns each face into 128 numbers (a "face fingerprint") | Browser only |
-| Match | Compares the selfie's fingerprint with every face (similarity 0–1; higher means more likely the same person) | Browser only |
-| Learn | "✓ Me" adds that event photo as an extra reference; "✗ Not me" hides it and pushes away similar faces | Browser only |
+| Learn | Photos where a face is *very* similar to your selfie (≥ 0.65) become extra references automatically: same day, same outfit, same light | Browser only |
+| Match | Compares every face with all references (similarity 0–1). The cut-off adjusts itself: 0.52 with only a selfie, up to 0.60 once 10+ photos were learned | Browser only |
+| Feedback | "✓ Me" adds a photo as a reference; "✗ Not me" hides it and pushes away similar faces | Browser only |
 | Download | Gets the **original** full-size file from Drive (one by one, as a ZIP, or with the phone's share sheet) | Browser → Google |
 
 Face models, all bundled in `models/` and `vendor/` (no other CDN needed):
@@ -27,12 +28,33 @@ Face models, all bundled in `models/` and `vendor/` (no other CDN needed):
 | Job | Model | License |
 |---|---|---|
 | Find faces + 68 face points | face-api (SSD MobileNet v1, landmark-68) | MIT |
-| Quick pre-filter | face-api recognition net | MIT |
-| **Decide the match** | **SFace** from OpenCV Zoo (2021dec), run with ONNX Runtime Web | **Apache-2.0** (fine for company use) |
+| **Face fingerprint and match** | **SFace** from OpenCV Zoo (2021dec), run with ONNX Runtime Web | **Apache-2.0** (fine for company use) |
 
 SFace is used in two versions with the same accuracy (their fingerprints agree 99.5%):
 - `sface_small.onnx` (10 MB, 8-bit): for selfies, and when the organizer's index exists. Phones download little.
 - `sface_fast.onnx` (39 MB): only for scans of more than 20 new photos. About 5× faster, downloaded once, then cached.
+
+### How the matching was tuned (real event, December 2026)
+
+Tested on a real 3,048-photo golf event (6,131 faces) with one attendee's photo as the reference.
+The correct answer list was made by looking at every candidate by eye: 46 photos of that person.
+
+| Method | Photos of the person found | Photos of other people shown |
+|---|---|---|
+| Earlier version (fixed cut-off 0.36) | 45 / 46 | 93 |
+| Same model, best fixed cut-off | 39 / 46 | 1 |
+| **Current: auto-learning + self-adjusting cut-off** | **46 / 46** | **2** |
+
+Why the earlier version showed so many wrong people: at a company event many attendees look alike to a face model
+(same age group, glasses, goatee, same event polo), and other men scored up to 0.53 against the selfie.
+The cut-off 0.36 came from OpenCV's tests on Western celebrity photos and was far too low here.
+Auto-learning fixes the trade-off: the person's own event photos (other clothes, other light) find the photos the selfie alone misses.
+It only learns from faces scoring ≥ 0.65, well above the highest score of another person (0.53), so it does not drift to look-alikes.
+
+Outfit matching was considered and rejected: many attendees wore the same event polo.
+These settings come from one event. If another event gives many wrong results, use the slider, "✗ Not me", and tell the developer.
+
+Faces too small, turned away or hidden are not found at all (554 of the 3,048 test photos had no detectable face).
 
 The SFace file is byte-identical to OpenCV's official release (SHA-256 `0ba9fbfa01b5270c…`).
 The two files here are that model with unused graph inputs removed, and an 8-bit copy made with ONNX Runtime's `quantize_dynamic`.
